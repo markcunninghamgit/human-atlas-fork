@@ -20,7 +20,20 @@ export interface Part {id:string;name:string;conceptId:string;system:SystemId;ch
 export interface Concept {id:string;name:string;elements:string[]}
 export interface Atlas {version:string;sex?:'male';source?:string;scope?:string;parts:Part[];concepts:Concept[];chunks:{url:string;bytes:number;gzip?:string;gzipBytes?:number}[];triangles:number}
 export type View = 'three-quarter'|'front'|'back'|'side';
-export interface SceneState {inspectorOpen?:boolean;explode:number;visible:SystemId[];selected:string[];hidden:string[];isolate:boolean;view:View;rotate:boolean;look:boolean;reset:number}
+export type HideScope='part'|'region'|'body';
+export const HIDE_SCOPES:{id:HideScope;name:string}[]=[{id:'part',name:'Piece'},{id:'region',name:'Limb'},{id:'body',name:'Body'}];
+export function eligibleIds(state:{visible:SystemId[];selected:string[];hidden:string[];isolate:boolean},atlas:Atlas):string[]{
+ return atlas.parts.filter(p=>!state.hidden.includes(p.id)&&(state.isolate?state.selected.includes(p.id):state.visible.includes(p.system)||state.selected.includes(p.id))).map(p=>p.id);
+}
+export function scopeIds(atlas:Atlas,baseId:string,scope:HideScope,eligible:string[]):string[]{
+ if(scope==='body')return [...eligible];
+ const base=atlas.parts.find(p=>p.id===baseId);
+ if(!base||scope==='part')return [baseId];
+ const bx=(base.bounds[0][0]+base.bounds[1][0])/2,by=(base.bounds[0][1]+base.bounds[1][1])/2,bz=(base.bounds[0][2]+base.bounds[1][2])/2;
+ const byId=new Map(atlas.parts.map(p=>[p.id,p]));
+ return eligible.filter(id=>{const p=byId.get(id);if(!p)return false;const x=(p.bounds[0][0]+p.bounds[1][0])/2-bx,y=(p.bounds[0][1]+p.bounds[1][1])/2-by,z=(p.bounds[0][2]+p.bounds[1][2])/2-bz;return Math.hypot(x,y,z)<=.3;});
+}
+export interface SceneState {inspectorOpen?:boolean;explode:number;visible:SystemId[];selected:string[];hidden:string[];isolate:boolean;view:View;rotate:boolean;look:boolean;mouse:boolean;cut:boolean;scope:HideScope;reset:number}
 export const DEFAULT_VISIBLE:SystemId[] = ['cardiac','sensory','skeletal','muscular','arterial','venous','nervous','respiratory','digestive','urinary','lymphatic','endocrine','reproductive','connective'];
 export const EXPLANATIONS:Record<string,string> = {
  'heart':'A muscular pump in the chest. Its right side sends blood to the lungs; its left side sends blood through the systemic circulation.',
