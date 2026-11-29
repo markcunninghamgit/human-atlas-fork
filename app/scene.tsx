@@ -109,7 +109,7 @@ export default function AnatomyScene({atlas,state,onSelect,onHide,onProgress,onE
   const onLockChange=()=>{dirty=true;};
   const keys=new Set<string>();
   const isTyping=(e:KeyboardEvent)=>e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement;
-  const keydown=(e:KeyboardEvent)=>{if(isTyping(e))return;if(fly&&['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','KeyR','KeyF'].includes(e.code)){keys.add(e.code);dirty=true;}
+  const keydown=(e:KeyboardEvent)=>{if(isTyping(e))return;if(fly&&['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE'].includes(e.code)){keys.add(e.code);dirty=true;}
    if(e.key==='Delete'||e.key==='Backspace'){const s=latest.current;if(s.selected.length){e.preventDefault();hideAtScope(s.selected[0]);}}};
   const keyup=(e:KeyboardEvent)=>{keys.delete(e.code);};
   window.addEventListener('keydown',keydown);window.addEventListener('keyup',keyup);
@@ -176,7 +176,7 @@ export default function AnatomyScene({atlas,state,onSelect,onHide,onProgress,onE
     if(keys.size){forward.set(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch));right.crossVectors(forward,camera.up).normalize();const speed=T.MathUtils.clamp(eye.distanceTo(focus)*.45,.06,1.2)*dt;
      if(keys.has('KeyW'))eye.addScaledVector(forward,speed);if(keys.has('KeyS'))eye.addScaledVector(forward,-speed);
      if(keys.has('KeyD'))eye.addScaledVector(right,speed);if(keys.has('KeyA'))eye.addScaledVector(right,-speed);
-     if(keys.has('KeyE')||keys.has('KeyR'))eye.y+=speed;if(keys.has('KeyQ')||keys.has('KeyF'))eye.y-=speed;dirty=true;}
+     if(keys.has('KeyE'))eye.y+=speed;if(keys.has('KeyQ'))eye.y-=speed;dirty=true;}
     if(s.rotate&&!s.isolate&&amount<.4){yaw+=dt*.4;dirty=true;}
     sYaw=T.MathUtils.damp(sYaw,yaw,14,dt);sPitch=T.MathUtils.damp(sPitch,pitch,14,dt);sEye.lerp(eye,1-Math.exp(-14*dt));
     if(Math.abs(sYaw-yaw)+Math.abs(sPitch-pitch)>.0005||sEye.distanceTo(eye)>.0005)dirty=true;
