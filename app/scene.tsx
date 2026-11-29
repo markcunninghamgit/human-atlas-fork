@@ -1,6 +1,7 @@
 import {useEffect,useRef} from 'react';
 import * as T from 'three';
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {decodeModelResponse} from './model-download';
 import {PointerTap} from './pointer-tap';
@@ -16,11 +17,12 @@ export default function AnatomyScene({atlas,state,onSelect,onHide,onProgress,onE
   let renderer:T.WebGLRenderer;
   try{renderer=new T.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'});}catch{onError('This browser could not start the 3D viewer. Please try a browser with WebGL enabled.');return;}
   renderer.setPixelRatio(Math.min(devicePixelRatio,innerWidth<768?1.5:2));renderer.setClearColor('#f2f3f3');renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.12;el.appendChild(renderer.domElement);
-  renderer.domElement.setAttribute('aria-label','Interactive human anatomy. Drag to look around, pinch or scroll to move, and tap a structure to inspect it.');
-  const scene=new T.Scene(),camera=new T.PerspectiveCamera(34,1,.005,100);
+  renderer.domElement.setAttribute('aria-label','Interactive human anatomy. Drag to orbit or look around, pinch or scroll to zoom or move, and tap a structure to inspect it.');
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(34,1,.005,100),controls=new OrbitControls(camera,renderer.domElement);
+  camera.position.set(1.4,1.05,3.6);controls.target.set(0,.85,0);controls.enableDamping=true;controls.dampingFactor=.085;controls.minDistance=.07;controls.maxDistance=40;controls.maxPolarAngle=Math.PI*.96;controls.addEventListener('change',()=>{dirty=true;});
   const eye=new T.Vector3(1.4,1.05,3.6),focus=new T.Vector3(0,.85,0),forward=new T.Vector3(),right=new T.Vector3(),ahead=new T.Vector3(),sEye=eye.clone();
-  const first=focus.clone().sub(eye).normalize();
-  let yaw=Math.atan2(first.x,first.z),pitch=Math.asin(first.y),sYaw=yaw,sPitch=pitch;
+  let fly=false,yaw=0,pitch=0,sYaw=0,sPitch=0;
+  const syncRig=()=>{camera.getWorldDirection(forward);yaw=Math.atan2(forward.x,forward.z);pitch=Math.asin(forward.y);sYaw=yaw;sPitch=pitch;eye.copy(camera.position);sEye.copy(eye);};
   const applyCamera=()=>{forward.set(Math.sin(sYaw)*Math.cos(sPitch),Math.sin(sPitch),Math.cos(sYaw)*Math.cos(sPitch));camera.position.copy(sEye);camera.lookAt(ahead.copy(sEye).add(forward));};
   const pmrem=new T.PMREMGenerator(renderer),room=new RoomEnvironment(),env=pmrem.fromScene(room,.04);scene.environment=env.texture;room.dispose();pmrem.dispose();
   scene.add(new T.HemisphereLight(0xffffff,0xa7acb2,1.05));
@@ -78,9 +80,7 @@ export default function AnatomyScene({atlas,state,onSelect,onHide,onProgress,onE
   (async()=>{try{let cursor=0;await Promise.all(Array.from({length:3},async()=>{while(cursor<atlas.chunks.length){const i=cursor++;await loadChunk(i);}}));if(!disposed){ready=true;dirty=true;}}catch(e){if(!disposed)onError(e instanceof Error?e.message:'Could not load the anatomy.');}})();
   const fit=(view:string)=>{
    const direction=view==='front'?new T.Vector3(0,.02,1):view==='back'?new T.Vector3(0,.02,-1):view==='side'?new T.Vector3(1,.02,0):new T.Vector3(.35,.06,1).normalize();
-   eye.copy(focus).addScaledVector(direction,el.clientWidth<768?4.5:4);
-   forward.copy(direction).multiplyScalar(-1).normalize();
-   yaw=Math.atan2(forward.x,forward.z);pitch=Math.asin(forward.y);sYaw=yaw;sPitch=pitch;sEye.copy(eye);dirty=true;
+   controls.target.copy(focus);camera.position.copy(focus).addScaledVector(direction,el.clientWidth<768?4.5:4);controls.update();syncRig();dirty=true;
   };
   const resize=()=>{renderer.setPixelRatio(Math.min(devicePixelRatio,el.clientWidth<768||el.clientHeight<600?1.5:2));camera.aspect=el.clientWidth/el.clientHeight;camera.updateProjectionMatrix();renderer.setSize(el.clientWidth,el.clientHeight);dirty=true;};const observer=new ResizeObserver(resize);observer.observe(el);
   const raycaster=new T.Raycaster(),pointer=new T.Vector2(),tap=new PointerTap(),worldBox=new T.Box3(),hitPoint=new T.Vector3();
@@ -96,7 +96,7 @@ export default function AnatomyScene({atlas,state,onSelect,onHide,onProgress,onE
   const pointers=new Map<number,{x:number;y:number}>();
   const down=(e:PointerEvent)=>{hover.hidden=true;pressFired=false;pressThreshold=e.pointerType==='touch'?12:5;pressX=e.clientX;pressY=e.clientY;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});tap.down(e.pointerId,e.clientX,e.clientY,pressThreshold);clearPress();if(ready)pressTimer=setTimeout(()=>{pressTimer=undefined;const found=pickAt(pressX,pressY,pressThreshold+12);if(found>=0){pressFired=true;hover.hidden=true;hide.current(atlas.parts[found].id);}},550);};
   const move=(e:PointerEvent)=>{
-   const p=pointers.get(e.pointerId);
+   const p=fly?pointers.get(e.pointerId):undefined;
    if(p){const ox=p.x,oy=p.y;p.x=e.clientX;p.y=e.clientY;
     if(pointers.size===1){yaw-=(p.x-ox)*.0045;pitch=T.MathUtils.clamp(pitch-(p.y-oy)*.0045,-1.45,1.45);dirty=true;}
     else if(pointers.size===2){const o=[...pointers.entries()].find(([id])=>id!==e.pointerId)![1];
@@ -106,7 +106,7 @@ export default function AnatomyScene({atlas,state,onSelect,onHide,onProgress,onE
      eye.addScaledVector(forward,(d-prevD)*speed*2);eye.addScaledVector(right,-(midX-prevMidX)*speed*2);eye.y+=(prevMidY-midY)*speed*2;dirty=true;}
    }
    tap.move(e.pointerId,e.clientX,e.clientY);if(pressTimer&&Math.hypot(e.clientX-pressX,e.clientY-pressY)>pressThreshold)clearPress();if(e.buttons||amount<.5||e.pointerType==='touch'){hover.hidden=true;return;}const rect=el.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top,index=findTarget(x,y,12);hover.hidden=index<0;renderer.domElement.style.cursor=index<0?'grab':'pointer';if(index>=0){hover.textContent=atlas.parts[index].name;hover.style.left=`${Math.max(8,Math.min(x+14,el.clientWidth-260))}px`;hover.style.top=`${Math.max(8,Math.min(y+18,el.clientHeight-55))}px`;}};
-  const wheel=(e:WheelEvent)=>{e.preventDefault();forward.set(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch));eye.addScaledVector(forward,-e.deltaY*Math.max(.08,eye.distanceTo(focus))*.0015);dirty=true;};
+  const wheel=(e:WheelEvent)=>{if(!fly)return;e.preventDefault();forward.set(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch));eye.addScaledVector(forward,-e.deltaY*Math.max(.08,eye.distanceTo(focus))*.0015);dirty=true;};
   const cancel=(e:PointerEvent)=>{clearPress();pointers.delete(e.pointerId);tap.cancel(e.pointerId);};
   const up=(e:PointerEvent)=>{
    clearPress();pointers.delete(e.pointerId);const validTap=tap.up(e.pointerId,e.clientX,e.clientY);if(!validTap||!ready)return;if(pressFired){pressFired=false;return;}
@@ -131,16 +131,24 @@ export default function AnatomyScene({atlas,state,onSelect,onHide,onProgress,onE
     });partTexture.needsUpdate=true;selectionTexture.needsUpdate=true;markerGeometry.attributes.position.needsUpdate=true;lastState=s;dirty=true;
    }
    if(!fitted&&ready){fit(s.view);fitted=true;}
-   if(s.rotate&&!s.isolate&&amount<.4){yaw+=dt*.4;dirty=true;}
-   sYaw=T.MathUtils.damp(sYaw,yaw,14,dt);sPitch=T.MathUtils.damp(sPitch,pitch,14,dt);sEye.lerp(eye,1-Math.exp(-14*dt));
-   if(Math.abs(sYaw-yaw)+Math.abs(sPitch-pitch)>.0005||sEye.distanceTo(eye)>.0005)dirty=true;
-   applyCamera();
+   if(s.look!==fly){fly=s.look;
+    if(fly){controls.enabled=false;syncRig();}
+    else{camera.getWorldDirection(forward);controls.target.copy(camera.position).addScaledVector(forward,2);controls.enabled=true;controls.update();}
+    dirty=true;}
+   if(fly){
+    if(s.rotate&&!s.isolate&&amount<.4){yaw+=dt*.4;dirty=true;}
+    sYaw=T.MathUtils.damp(sYaw,yaw,14,dt);sPitch=T.MathUtils.damp(sPitch,pitch,14,dt);sEye.lerp(eye,1-Math.exp(-14*dt));
+    if(Math.abs(sYaw-yaw)+Math.abs(sPitch-pitch)>.0005||sEye.distanceTo(eye)>.0005)dirty=true;
+    applyCamera();
+   }else{
+    controls.enableRotate=amount<.8;controls.mouseButtons.LEFT=amount<.8?T.MOUSE.ROTATE:T.MOUSE.PAN;controls.touches.ONE=amount<.8?T.TOUCH.ROTATE:T.TOUCH.PAN;controls.autoRotate=s.rotate&&!s.isolate&&amount<.4;controls.autoRotateSpeed=.65;controls.update();if(controls.autoRotate)dirty=true;
+   }
    ground.visible=platform.visible=ring.visible=innerRing.visible=amount<.5&&!s.isolate;markers.visible=amount>.75;
    if(dirty){renderer.render(scene,camera);targets=[];if(amount>.45){const hasSolid=atlas.parts.some((p,i)=>p.system!=='integumentary'&&data[i*4+3]>.5);atlas.parts.forEach((p,i)=>{if(data[i*4+3]<.5||(hasSolid&&p.system==='integumentary'))return;let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;for(let corner=0;corner<8;corner++){projected.set(p.bounds[(corner&1)?1:0][0]+data[i*4],p.bounds[(corner&2)?1:0][1]+data[i*4+1],p.bounds[(corner&4)?1:0][2]+data[i*4+2]).project(camera);const x=(projected.x+1)*el.clientWidth/2,y=(1-projected.y)*el.clientHeight/2;left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);}projected.copy(centers[i]).add(new T.Vector3(data[i*4],data[i*4+1],data[i*4+2])).project(camera);if(projected.z< -1||projected.z>1)return;targets.push({index:i,x:(projected.x+1)*el.clientWidth/2,y:(1-projected.y)*el.clientHeight/2,left,right,top,bottom});});}dirty=false;}
 
   };animate();
   const contextLost=(e:Event)=>{e.preventDefault();onError('The 3D session was paused by your device. Reload to continue.');};renderer.domElement.addEventListener('webglcontextlost',contextLost);
-  return()=>{disposed=true;abort.abort();cancelAnimationFrame(frame);observer.disconnect();geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());scene.traverse(o=>{if(o instanceof T.Mesh&&!geometries.includes(o.geometry)){o.geometry.dispose();const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>m.dispose());}});env.dispose();partTexture.dispose();selectionTexture.dispose();markerGeometry.dispose();markerMaterial.dispose();hover.remove();renderer.dispose();renderer.domElement.remove();};
+  return()=>{disposed=true;abort.abort();cancelAnimationFrame(frame);observer.disconnect();controls.dispose();geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());scene.traverse(o=>{if(o instanceof T.Mesh&&!geometries.includes(o.geometry)){o.geometry.dispose();const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>m.dispose());}});env.dispose();partTexture.dispose();selectionTexture.dispose();markerGeometry.dispose();markerMaterial.dispose();hover.remove();renderer.dispose();renderer.domElement.remove();};
  },[atlas]);
  return <div className="scene" ref={host}/>;
 }
