@@ -184,18 +184,31 @@ for(const [k] of pairs){
   console.log(`  ${k}: residual ${(r*1000).toFixed(1)}mm`);
 }
 
+const SPECIFIC_TENSION_N_PER_CM2=30;
 const GROUPS=[
-  {prefix:'MF_',group:'multifidus',covered:false,radius:.0025,label:'Multifidus'},
-  {prefix:'QL_',group:'quadratus lumborum',covered:false,radius:.0022,label:'Quadratus lumborum'},
-  {prefix:'LD_',group:'latissimus dorsi',covered:false,radius:.0025,label:'Latissimus dorsi'},
-  {prefix:'Ps_',group:'psoas major',covered:true,radius:.002,label:'Psoas major'},
-  {prefix:'EO',group:'external oblique',covered:false,radius:.0018,label:'External oblique'},
-  {prefix:'IO',group:'internal oblique',covered:false,radius:.0018,label:'Internal oblique'},
-  {prefix:'rect_abd',group:'rectus abdominis',covered:false,radius:.002,label:'Rectus abdominis'},
-  {prefix:'IL_',group:'iliocostalis lumborum',covered:true,radius:.0015,label:'Iliocostalis lumborum'},
-  {prefix:'LTpL_',group:'longissimus lumborum',covered:false,radius:.0015,label:'Longissimus lumborum'},
-  {prefix:'LTpT_',group:'longissimus thoracis',covered:true,radius:.0015,label:'Longissimus thoracis'},
+  {prefix:'MF_',group:'multifidus',covered:false,belly:[.007,.012],label:'Multifidus'},
+  {prefix:'QL_',group:'quadratus lumborum',covered:false,belly:[.009,.014],label:'Quadratus lumborum'},
+  {prefix:'LD_',group:'latissimus dorsi',covered:false,belly:[.010,.016],label:'Latissimus dorsi'},
+  {prefix:'Ps_',group:'psoas major',covered:true,belly:[.008,.014],label:'Psoas major'},
+  {prefix:'EO',group:'external oblique',covered:false,belly:[.010,.016],label:'External oblique'},
+  {prefix:'IO',group:'internal oblique',covered:false,belly:[.009,.014],label:'Internal oblique'},
+  {prefix:'rect_abd',group:'rectus abdominis',covered:false,belly:[.009,.014],label:'Rectus abdominis'},
+  {prefix:'IL_',group:'iliocostalis lumborum',covered:true,belly:[.004,.008],label:'Iliocostalis lumborum'},
+  {prefix:'LTpL_',group:'longissimus lumborum',covered:false,belly:[.004,.009],label:'Longissimus lumborum'},
+  {prefix:'LTpT_',group:'longissimus thoracis',covered:true,belly:[.004,.008],label:'Longissimus thoracis'},
 ];
+const BULGE_DIR={
+ 'multifidus':[0,0,-1],
+ 'quadratus lumborum':[1,0,-.35],
+ 'latissimus dorsi':[.5,0,-1],
+ 'psoas major':[.3,0,1],
+ 'external oblique':[1,0,.3],
+ 'internal oblique':[1,0,.3],
+ 'rectus abdominis':[0,0,1],
+ 'iliocostalis lumborum':[1,0,-.6],
+ 'longissimus lumborum':[.4,0,-1],
+ 'longissimus thoracis':[.4,0,-1],
+};
 const toAtlas=p=>apply(R,p).map((v,i)=>s*v+t[i]);
 const muscles=[];
 for(const m of xml.matchAll(/<Thelen2003Muscle name="([^"]+)">([\s\S]*?)<\/Thelen2003Muscle>/g)){
@@ -212,9 +225,51 @@ for(const m of xml.matchAll(/<Thelen2003Muscle name="([^"]+)">([\s\S]*?)<\/Thele
     points.push({b:body,p:toAtlas(add(pose[body],loc.map(v=>v*MESH_SCALE)))});
   }
   if(!ok||points.length<2)continue;
+  const force=Number(block.match(/<max_isometric_force>([^<]+)<\/max_isometric_force>/)[1]);
+  const fiberLength=Number(block.match(/<optimal_fiber_length>([^<]+)<\/optimal_fiber_length>/)[1]);
+  const tendonSlack=Number(block.match(/<tendon_slack_length>([^<]+)<\/tendon_slack_length>/)[1]);
   const tag=name.slice(def.prefix.length).replace(/_[lr]$/,'');
-  muscles.push({id:name,name:`${def.label} ${tag}`.trim(),group:def.group,side,covered:def.covered,radius:def.radius,points});
+  muscles.push({id:name,name:`${def.label} ${tag}`.trim(),group:def.group,side,covered:def.covered,force,fiberLength,tendonSlack,points});
 }
+for(const m of muscles){
+  m.pcsa=m.force/SPECIFIC_TENSION_N_PER_CM2;
+  const [min,max]=GROUPS.find(g=>g.group===m.group).belly;
+  m.radius=Math.min(max,Math.max(min,Math.sqrt(m.pcsa/Math.PI)/100));
+}
+const trunkBones=atlas.parts.filter(p=>p.system==='skeletal'&&p.bounds[0][1]>.55&&p.bounds[1][1]<1.65&&Math.max(Math.abs(p.bounds[0][0]),Math.abs(p.bounds[1][0]))<.45&&Math.max(Math.abs(p.bounds[0][2]),Math.abs(p.bounds[1][2]))<.45).flatMap(p=>partVertices(p));
+console.log(`trunk bone atlas vertices for bulge repair: ${trunkBones.length}`);
+const nearestBone=p=>{
+  let best=null,score=Infinity;
+  for(const v of trunkBones){
+    const d=(v[0]-p[0])**2+(v[1]-p[1])**2+(v[2]-p[2])**2;
+    if(d<score){score=d;best=v;}
+  }
+  return {vertex:best,distance:Math.sqrt(score)};
+};
+let authored=0;
+for(const m of muscles){
+  m.points.forEach(pt=>{pt.s='measured';});
+  if(m.points.length!==2)continue;
+  const [a,b]=m.points.map(pt=>pt.p);
+  const g=BULGE_DIR[m.group];
+  const gx=m.side==='left'?g[0]:m.side==='right'?-g[0]:g[0];
+  const bulge=[gx,g[1],g[2]];
+  const margin=m.radius+.004;
+  const added=[];
+  for(const t of [.25,.5,.75]){
+    const p=[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+    const {vertex,distance}=nearestBone(p);
+    let d=[p[0]-vertex[0],p[1]-vertex[1],p[2]-vertex[2]];
+    const norm=Math.hypot(...d)||1;
+    d=d.map(v=>v/norm);
+    if(d[0]*bulge[0]+d[1]*bulge[1]+d[2]*bulge[2]<0)d=d.map(v=>-v);
+    const push=Math.min(.03,Math.max(0,margin-distance)+Math.sin(Math.PI*t)*.004);
+    added.push({b:m.points[0].b,s:'authored bulge',p:p.map((v,i)=>v+d[i]*push)});
+  }
+  m.points=[m.points[0],...added,m.points[1]];
+  authored++;
+}
+console.log(`authored bulge points on ${authored} two-point fascicles`);
 const byGroup={};
 for(const m of muscles){
   byGroup[m.group]??={rendered:0,total:0};
@@ -244,9 +299,10 @@ if(failures){console.error(`${failures} registration checks failed`);process.exi
 console.log('registration checks passed');
 
 const out={
-  version:'overlay-muscles 1.0',
+  version:'overlay-muscles 1.1',
   source:'OpenSim Full-Body Lumbar Spine (FBLS) model 1.0, Raabe & Chaudhari, https://simtk.org/projects/fullbodylumbar',
   transform:{scale:s,rotation:R.flat(),translation:t,frame:'atlas (BodyParts3D metres, Y-up)'},
+  specificTensionNPerCm2:SPECIFIC_TENSION_N_PER_CM2,
   muscles,
 };
 await writeFile(join(root,'public/models/overlay-muscles.json'),JSON.stringify(out));

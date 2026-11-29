@@ -34,7 +34,7 @@ export function scopeIds(atlas:Atlas,baseId:string,scope:HideScope,eligible:stri
  const byId=new Map(atlas.parts.map(p=>[p.id,p]));
  return eligible.filter(id=>{const p=byId.get(id);if(!p)return false;const x=(p.bounds[0][0]+p.bounds[1][0])/2-bx,y=(p.bounds[0][1]+p.bounds[1][1])/2-by,z=(p.bounds[0][2]+p.bounds[1][2])/2-bz;return Math.hypot(x,y,z)<=.3;});
 }
-export interface SceneState {inspectorOpen?:boolean;explode:number;visible:SystemId[];selected:string[];hidden:string[];isolate:boolean;view:View;rotate:boolean;look:boolean;mouse:boolean;cut:boolean;scope:HideScope;reset:number}
+export interface SceneState {inspectorOpen?:boolean;explode:number;visible:SystemId[];selected:string[];hidden:string[];isolate:boolean;view:View;rotate:boolean;look:boolean;mouse:boolean;cut:boolean;scope:HideScope;overlayLines:boolean;reset:number}
 export const DEFAULT_VISIBLE:SystemId[] = ['cardiac','sensory','skeletal','muscular','arterial','venous','nervous','respiratory','digestive','urinary','lymphatic','endocrine','reproductive','connective'];
 export const EXPLANATIONS:Record<string,string> = {
  'heart':'A muscular pump in the chest. Its right side sends blood to the lungs; its left side sends blood through the systemic circulation.',

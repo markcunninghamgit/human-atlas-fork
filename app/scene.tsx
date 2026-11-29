@@ -4,7 +4,7 @@ import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.j
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {decodeModelResponse} from './model-download';
-import {OVERLAY_PREFIX,overlayColor,overlayScopeIds,type OverlayData} from './overlay';
+import {OVERLAY_PREFIX,bellyRadius,overlayColor,overlayScopeIds,type OverlayData} from './overlay';
 import {PointerTap} from './pointer-tap';
 import {SYSTEMS,scopeIds,type Atlas,type SceneState} from './anatomy';
 interface Props {atlas:Atlas;overlay:OverlayData|null;state:SceneState;onSelect:(id:string)=>void;onHide:(ids:string[])=>void;onProgress:(n:number)=>void;onError:(s:string)=>void}
@@ -45,27 +45,99 @@ export default function AnatomyScene({atlas,overlay,state,onSelect,onHide,onProg
   const overlayGroup=new T.Group();scene.add(overlayGroup);
   let builtOverlay:OverlayData|null=null;
   const overlayMeshes=new Map<string,T.Mesh>();
+  const overlayLineMeshes=new Map<string,T.Mesh>();
   const overlayCenters=new Map<string,[number,number,number]>();
+  const nearestPart=(p:[number,number,number])=>{
+   let best=0,score=Infinity;
+   centers.forEach((c,i)=>{const d=(c.x-p[0])**2+(c.y-p[1])**2+(c.z-p[2])**2;if(d<score){score=d;best=i;}});
+   return best;
+  };
+  const buildBelly=(pts:[number,number,number][],rMax:number)=>{
+   const curve=new T.CatmullRomCurve3(pts.map(p=>new T.Vector3(p[0],p[1],p[2])));
+   const tubular=Math.max(20,Math.min(48,pts.length*14)),radial=10;
+   const frames=curve.computeFrenetFrames(tubular,false);
+   const positions:number[]=[],indices:number[]=[];
+   for(let i=0;i<=tubular;i++){
+    const t=i/tubular,point=curve.getPoint(t),r=bellyRadius(t,rMax),n=frames.normals[i],b=frames.binormals[i];
+    for(let j=0;j<radial;j++){
+     const a=j/radial*Math.PI*2,c=Math.cos(a),s=Math.sin(a);
+     positions.push(point.x+r*(c*n.x+s*b.x),point.y+r*(c*n.y+s*b.y),point.z+r*(c*n.z+s*b.z));
+    }
+   }
+   const first=curve.getPoint(0),last=curve.getPoint(1);
+   positions.push(first.x,first.y,first.z,last.x,last.y,last.z);
+   const capA=(tubular+1)*radial,capB=capA+1;
+   for(let i=0;i<tubular;i++)for(let j=0;j<radial;j++){
+    const a0=i*radial+j,b0=i*radial+(j+1)%radial,c0=(i+1)*radial+(j+1)%radial,d0=(i+1)*radial+j;
+    indices.push(a0,d0,c0,a0,c0,b0);
+   }
+   for(let j=0;j<radial;j++)indices.push(capA,j,(j+1)%radial,capB,(tubular-1)*radial+(j+1)%radial,(tubular-1)*radial+j);
+   const geometry=new T.BufferGeometry();
+   geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3));
+   geometry.setIndex(indices);geometry.computeVertexNormals();
+   return geometry;
+  };
   const rebuildOverlay=(data:OverlayData|null)=>{
    overlayGroup.children.slice().forEach(m=>{const mesh=m as T.Mesh;overlayGroup.remove(mesh);mesh.geometry.dispose();(mesh.material as T.Material).dispose();});
-   overlayMeshes.clear();overlayCenters.clear();
+   overlayMeshes.clear();overlayLineMeshes.clear();overlayCenters.clear();
    if(!data)return;
    for(const m of data.muscles){
     if(m.covered)continue;
-    const curve=new T.CatmullRomCurve3(m.points.map(pt=>new T.Vector3(pt.p[0],pt.p[1],pt.p[2])));
-    const geometry=new T.TubeGeometry(curve,Math.min(48,Math.max(12,m.points.length*12)),m.radius,8,false);
     const color=overlayColor(m.group);
-    const material=new T.MeshStandardMaterial({color,emissive:color,emissiveIntensity:.22,roughness:.5});
-    const mesh=new T.Mesh(geometry,material);mesh.frustumCulled=false;mesh.userData={overlayId:m.id,name:m.name,first:m.points[0].p};
-    overlayGroup.add(mesh);overlayMeshes.set(m.id,mesh);overlayCenters.set(OVERLAY_PREFIX+m.id,[m.points[0].p[0],m.points[0].p[1],m.points[0].p[2]]);
+    const geometry=buildBelly(m.points.map(pt=>pt.p),m.radius);
+    const material=new T.MeshStandardMaterial({color,roughness:.55,metalness:.08,side:T.DoubleSide});
+    const mesh=new T.Mesh(geometry,material);mesh.frustumCulled=false;mesh.matrixAutoUpdate=false;
+    const lineGeometry=new T.TubeGeometry(new T.CatmullRomCurve3(m.points.map(pt=>new T.Vector3(pt.p[0],pt.p[1],pt.p[2]))),Math.max(20,Math.min(64,m.points.length*16)),.0006,6,false);
+    const lineColor=new T.Color(color).lerp(new T.Color('#ffffff'),.45);
+    const lineMesh=new T.Mesh(lineGeometry,new T.MeshBasicMaterial({color:lineColor}));lineMesh.frustumCulled=false;lineMesh.matrixAutoUpdate=false;lineMesh.visible=false;
+    const a=m.points[0].p,b=m.points[m.points.length-1].p;
+    const anchor={a0:new T.Vector3(a[0],a[1],a[2]),b0:new T.Vector3(b[0],b[1],b[2]),len0:Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]),ia:nearestPart(a),ib:nearestPart(b)};
+    mesh.userData={overlayId:m.id,name:m.name,group:m.group,first:a,anchor};lineMesh.userData={anchor};
+    overlayGroup.add(mesh);overlayGroup.add(lineMesh);
+    overlayMeshes.set(m.id,mesh);overlayLineMeshes.set(m.id,lineMesh);
+    overlayCenters.set(OVERLAY_PREFIX+m.id,[a[0],a[1],a[2]]);
    }
+  };
+  const frameBasis=(u:T.Vector3)=>{
+   const y=Math.abs(u.y)>.9?new T.Vector3(1,0,0):new T.Vector3(0,1,0);
+   const z=new T.Vector3().crossVectors(u,y).normalize();
+   const yy=new T.Vector3().crossVectors(z,u).normalize();
+   return new T.Matrix4().makeBasis(u.clone(),yy,z);
+  };
+  const overlayMatrix=(anchor:{a0:T.Vector3;b0:T.Vector3;len0:number},a2:T.Vector3,b2:T.Vector3,rho:number)=>{
+   const chord=new T.Vector3().subVectors(b2,a2);
+   const len1=chord.length();
+   if(anchor.len0<1e-6||len1<1e-6)return new T.Matrix4().makeTranslation(a2.x-anchor.a0.x,a2.y-anchor.a0.y,a2.z-anchor.a0.z);
+   const u0=new T.Vector3().subVectors(anchor.b0,anchor.a0).normalize(),u1=chord.normalize();
+   const F0=frameBasis(u0),F1=frameBasis(u1);
+   const stretch=new T.Matrix4().makeScale(Math.min(4,Math.max(.1,len1/anchor.len0)),rho,rho);
+   const shape=F1.clone().multiply(stretch).multiply(F0.transpose());
+   return new T.Matrix4().makeTranslation(a2.x,a2.y,a2.z).multiply(shape).multiply(new T.Matrix4().makeTranslation(-anchor.a0.x,-anchor.a0.y,-anchor.a0.z));
+  };
+  const updateOverlayTransforms=(amount:number)=>{
+   overlayMeshes.forEach((mesh,id)=>{
+    const anchor=mesh.userData.anchor as {a0:T.Vector3;b0:T.Vector3;len0:number;ia:number;ib:number};
+    const a2=anchor.a0.clone().add(new T.Vector3(data[anchor.ia*4],data[anchor.ia*4+1],data[anchor.ia*4+2]));
+    const b2=anchor.b0.clone().add(new T.Vector3(data[anchor.ib*4],data[anchor.ib*4+1],data[anchor.ib*4+2]));
+    const mid=a2.clone().add(b2).multiplyScalar(.5);
+    const rho=Math.min(2.6,Math.max(1,camera.position.distanceTo(mid)/2.2))*(1+1.6*amount);
+    const m4=overlayMatrix(anchor,a2,b2,rho);
+    mesh.matrix.copy(m4);mesh.matrixWorldNeedsUpdate=true;
+    const line=overlayLineMeshes.get(id);if(line){line.matrix.copy(m4);line.matrixWorldNeedsUpdate=true;}
+   });
   };
   const updateOverlayState=(s:SceneState)=>{
    const selected=new Set(s.selected),hidden=new Set(s.hidden),visible=new Set(s.visible);
    overlayMeshes.forEach((mesh,id)=>{
     const sel=selected.has(OVERLAY_PREFIX+id);
-    mesh.visible=!hidden.has(OVERLAY_PREFIX+id)&&(s.isolate?sel:visible.has('overlay')||sel);
-    (mesh.material as T.MeshStandardMaterial).emissiveIntensity=sel?.85:.22;
+    const shown=!hidden.has(OVERLAY_PREFIX+id)&&(s.isolate?sel:visible.has('overlay')||sel);
+    mesh.visible=shown;
+    const material=mesh.material as T.MeshStandardMaterial;
+    material.emissive.set(overlayColor(mesh.userData.group as string));
+    material.emissiveIntensity=sel?.55:0;
+    const lines=s.overlayLines&&shown;
+    material.transparent=lines;material.opacity=lines?.32:1;material.depthWrite=!lines;material.needsUpdate=true;
+    const line=overlayLineMeshes.get(id);if(line)line.visible=lines;
    });
   };
   type Target={index:number;x:number;y:number;left:number;right:number;top:number;bottom:number};let targets:Target[]=[];
@@ -160,7 +232,7 @@ export default function AnatomyScene({atlas,overlay,state,onSelect,onHide,onProg
    if(Math.hypot(dx,dy)<6)return;
    const ids:string[]=[];
    atlas.parts.forEach((p,i)=>{if(data[i*4+3]<.5)return;projected.copy(centers[i]).add(new T.Vector3(data[i*4],data[i*4+1],data[i*4+2])).project(camera);if(projected.z<-1||projected.z>1)return;const px=(projected.x+1)*el.clientWidth/2,py=(1-projected.y)*el.clientHeight/2;if(dx*(py-sy)-dy*(px-sx)>0)ids.push(p.id);});
-   overlayMeshes.forEach((mesh,id)=>{if(!mesh.visible)return;const f=mesh.userData.first as number[];projected.set(f[0],f[1],f[2]).project(camera);if(projected.z<-1||projected.z>1)return;const px=(projected.x+1)*el.clientWidth/2,py=(1-projected.y)*el.clientHeight/2;if(dx*(py-sy)-dy*(px-sx)>0)ids.push(OVERLAY_PREFIX+id);});
+   overlayMeshes.forEach((mesh,id)=>{if(!mesh.visible)return;const f=mesh.userData.first as number[];projected.set(f[0],f[1],f[2]).applyMatrix4(mesh.matrix).project(camera);if(projected.z<-1||projected.z>1)return;const px=(projected.x+1)*el.clientWidth/2,py=(1-projected.y)*el.clientHeight/2;if(dx*(py-sy)-dy*(px-sx)>0)ids.push(OVERLAY_PREFIX+id);});
    if(ids.length)hide.current(ids);
   };
   const onLockChange=()=>{dirty=true;};
@@ -226,6 +298,7 @@ export default function AnatomyScene({atlas,overlay,state,onSelect,onHide,onProg
      markerPositions.set(data[i*4+3]>.5?[c.x+dx,c.y+dy,c.z+dz]:[10000,10000,10000],i*3);const mesh=pickers[i];if(mesh){mesh.position.set(dx,dy,dz);mesh.updateMatrix();mesh.updateMatrixWorld(true);}
     });partTexture.needsUpdate=true;selectionTexture.needsUpdate=true;markerGeometry.attributes.position.needsUpdate=true;lastState=s;dirty=true;
    }
+   updateOverlayTransforms(amount);
    if(!fitted&&ready){fit(s.view);fitted=true;}
    if(s.look!==fly){fly=s.look;
     if(fly){controls.enabled=false;syncRig();}
